@@ -1,0 +1,155 @@
+openapi: "3.1.0"
+info:
+  title: MAU Tracking API
+  version: "1.0.0"
+  description: |
+    Contract-first specification (DES-001) for the Monthly Active User (MAU) tracking
+    endpoints in the GENESIS budgeting-platform.
+
+    **Story:** GEN-84 — MAU tracking: define and instrument Monthly Active User metric
+    **System:** budgeting-platform
+    **Owner:** FORGE (build), SENTINEL (review), VULCAN (deploy)
+
+    ### Active-user definition
+    A user who performs at least one of the following budget-related actions within
+    a rolling **30-day** window:
+    - `ADD_TRANSACTION`
+    - `VIEW_DASHBOARD`
+    - `UPDATE_CATEGORY`
+
+    ### Privacy / GDPR
+    No PII is stored. The `userId` supplied to the record endpoint is hashed with
+    SHA-256 before persistence. Activity records are hard-expired after **35 days**.
+
+servers:
+  - url: http://localhost:8200
+    description: Local development
+
+tags:
+  - name: mau
+    description: Monthly Active User tracking operations
+
+paths:
+  /api/v1/mau/activity:
+    post:
+      operationId: recordMauActivity
+      summary: Record a qualifying budget activity
+      description: |
+        Records a qualifying budget action for the given user. The raw `userId` is
+        hashed (SHA-256) before storage — no PII is persisted. An AuditEvent is
+        emitted for every successful write (INV-001).
+      tags: [mau]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordActivityRequest'
+            examples:
+              addTransaction:
+                summary: User adds a transaction
+                value:
+                  userId: "user-abc-123"
+                  eventType: "ADD_TRANSACTION"
+      responses:
+        "201":
+          description: Activity recorded successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityRecordedResponse'
+        "400":
+          description: Invalid request (missing or blank userId, unknown eventType)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/mau/count:
+    get:
+      operationId: getMauCount
+      summary: Get current MAU count
+      description: |
+        Returns the count of distinct active users (by pseudonymised userId hash)
+        who have performed at least one qualifying budget action within the rolling
+        30-day window. This value is also exposed as the Prometheus gauge
+        `budgeting_mau_active_users_total` on `/actuator/prometheus`.
+      tags: [mau]
+      responses:
+        "200":
+          description: Current MAU count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MauCountResponse'
+
+components:
+  schemas:
+    RecordActivityRequest:
+      type: object
+      required:
+        - userId
+        - eventType
+      properties:
+        userId:
+          type: string
+          description: Raw user identifier — hashed before storage, never persisted as-is
+          example: "user-abc-123"
+          minLength: 1
+        eventType:
+          type: string
+          description: Qualifying budget action type
+          enum:
+            - ADD_TRANSACTION
+            - VIEW_DASHBOARD
+            - UPDATE_CATEGORY
+          example: ADD_TRANSACTION
+
+    ActivityRecordedResponse:
+      type: object
+      properties:
+        recordId:
+          type: string
+          format: uuid
+          description: Unique identifier of the activity record
+        userIdHash:
+          type: string
+          description: SHA-256 hex hash of the userId (no PII)
+          example: "2c624232cdd221771294dfbb310acbc8435a2096d855f3c86b168b8a75e8c7a"
+        eventType:
+          type: string
+          enum:
+            - ADD_TRANSACTION
+            - VIEW_DASHBOARD
+            - UPDATE_CATEGORY
+        recordedAt:
+          type: string
+          format: date-time
+          description: UTC timestamp of when the activity was recorded
+
+    MauCountResponse:
+      type: object
+      properties:
+        mauCount:
+          type: integer
+          format: int64
+          description: Distinct active users in the rolling 30-day window
+          example: 120
+        windowDays:
+          type: integer
+          description: Length of the rolling window in days
+          example: 30
+        measuredAt:
+          type: string
+          format: date-time
+          description: UTC timestamp when the count was computed
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+        timestamp:
+          type: string
+          format: date-time
